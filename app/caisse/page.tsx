@@ -2,12 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db, type CachedProduct, type LocalSaleItem, type OrderMode } from "@/lib/db";
+import { db, type CachedProduct, type LocalSaleItem, type OrderMode, type PaymentMethod } from "@/lib/db";
 import { computeCartTotal, submitPendingSale, buildCartItem } from "@/lib/cart";
 import { syncProductsFromApi } from "@/lib/catalog";
 import { syncOutletsFromApi, getSelectedOutletId, setSelectedOutletId } from "@/lib/outlets";
 import { getOpenCashSession, openCashSession, closeCashSession } from "@/lib/cashSession";
 import { startSyncScheduler, triggerSyncNow } from "@/lib/syncScheduler";
+import { PAYMENT_METHODS } from "@/lib/payments";
+import { buildReceiptBytes } from "@/lib/receipt";
+import { printReceipt, isPrinterSupported, requestPrinterPairing } from "@/lib/printer";
 import { PendingSales } from "./pending-sales";
 import { ModifierModal } from "./modifier-modal";
 
@@ -28,6 +31,7 @@ export default function CaissePage() {
 
   const [cart, setCart] = useState<CartLine[]>([]);
   const [orderMode, setOrderMode] = useState<OrderMode>("sur_place");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const [submitting, setSubmitting] = useState(false);
   const [confirmation, setConfirmation] = useState<string | null>(null);
 
@@ -123,12 +127,33 @@ export default function CaissePage() {
     setSubmitting(true);
 
     try {
-      await submitPendingSale(
+      const sale = await submitPendingSale(
         cart.map((line) => line.item),
         orderMode,
         outletId,
         openSession.local_id,
+        paymentMethod,
       );
+
+      const outletName = outlets?.find((o) => o.id === outletId)?.name ?? "";
+      const paymentLabel = PAYMENT_METHODS.find((p) => p.value === paymentMethod)?.label ?? paymentMethod;
+      const receiptBytes = buildReceiptBytes({
+        outletName,
+        items: cart.map(({ item }) => ({
+          qty: item.qty,
+          name: (products ?? []).find((p) => p.id === item.product_id)?.name ?? `#${item.product_id}`,
+          lineTotal: item.line_total,
+          modifierNames: (item.modifiers ?? []).map((m) => m.name_snapshot),
+        })),
+        total: sale.total,
+        paymentMethodLabel: paymentLabel,
+        orderModeLabel: orderMode === "sur_place" ? "Sur place" : "A emporter",
+        occurredAt: sale.occurred_at,
+      });
+      // Impression best-effort : ne doit jamais faire echouer la vente,
+      // deja enregistree localement au moment ou on arrive ici.
+      printReceipt(receiptBytes).catch(() => {});
+
       setCart([]);
       setConfirmation("Vente enregistree localement, en attente de synchronisation.");
       triggerSyncNow();
@@ -194,6 +219,11 @@ export default function CaissePage() {
         <h1 className="text-xl font-semibold text-zinc-900">Caisse</h1>
         <div className="flex items-center gap-3 text-sm text-zinc-500">
           <span>Session ouverte ({openSession.opening_amount} FCFA)</span>
+          {isPrinterSupported() && (
+            <button onClick={() => requestPrinterPairing()} className="text-zinc-700 underline">
+              Associer une imprimante
+            </button>
+          )}
           <button onClick={() => setShowCloseForm(true)} className="text-red-600">
             Fermer la caisse
           </button>
@@ -283,6 +313,21 @@ export default function CaissePage() {
             >
               À emporter
             </button>
+          </div>
+
+          <div>
+            <p className="mb-1 text-sm font-medium text-zinc-500">Mode de paiement</p>
+            <div className="grid grid-cols-2 gap-2">
+              {PAYMENT_METHODS.map(({ value, label }) => (
+                <button
+                  key={value}
+                  onClick={() => setPaymentMethod(value)}
+                  className={`rounded border px-3 py-2 text-sm ${paymentMethod === value ? "border-zinc-900 bg-zinc-900 text-white" : "border-zinc-300"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <p className="text-lg font-semibold text-zinc-900">Total : {total} FCFA</p>
