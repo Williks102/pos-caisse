@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { login } from "@/lib/auth";
+import { login, InvalidCredentialsError, ConnectionError } from "@/lib/auth";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -22,8 +22,14 @@ export default function LoginPage() {
     try {
       await login(tenantSlug, email, password);
       router.push("/caisse");
-    } catch {
-      setError("Identifiants invalides.");
+    } catch (err) {
+      if (err instanceof InvalidCredentialsError) {
+        setError("Identifiants invalides.");
+      } else if (err instanceof ConnectionError) {
+        setError("Connexion au serveur impossible. Verifie ta connexion et reessaie.");
+      } else {
+        setError("Une erreur inattendue est survenue.");
+      }
     } finally {
       setSubmitting(false);
     }
