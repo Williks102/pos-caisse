@@ -5,19 +5,68 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { db, type CachedProduct, type LocalSaleItem, type OrderMode } from "@/lib/db";
 import { computeCartTotal, submitPendingSale } from "@/lib/cart";
 import { syncProductsFromApi } from "@/lib/catalog";
+import { syncOutletsFromApi, getSelectedOutletId, setSelectedOutletId } from "@/lib/outlets";
+import { getOpenCashSession, openCashSession, closeCashSession } from "@/lib/cashSession";
+import { startSyncScheduler, triggerSyncNow } from "@/lib/syncScheduler";
 import { PendingSales } from "./pending-sales";
 
 export default function CaissePage() {
   const products = useLiveQuery(() => db.products.toArray(), []);
+  const outlets = useLiveQuery(() => db.outlets.toArray(), []);
+  const [outletId, setOutletId] = useState<number | null>(null);
+  const [openingAmount, setOpeningAmount] = useState("");
+  const [closingAmount, setClosingAmount] = useState("");
+  const [showCloseForm, setShowCloseForm] = useState(false);
+
   const [cart, setCart] = useState<LocalSaleItem[]>([]);
   const [orderMode, setOrderMode] = useState<OrderMode>("sur_place");
   const [submitting, setSubmitting] = useState(false);
   const [confirmation, setConfirmation] = useState<string | null>(null);
 
+  const openSession = useLiveQuery(
+    () => (outletId ? getOpenCashSession(outletId) : undefined),
+    [outletId],
+  );
+
   useEffect(() => {
-    // Echec silencieux si hors-ligne : le catalogue deja en cache reste utilisable.
+    startSyncScheduler();
+    // Echec silencieux si hors-ligne : le catalogue/outlets deja en cache restent utilisables.
     syncProductsFromApi().catch(() => {});
+    syncOutletsFromApi().catch(() => {});
+    setOutletId(getSelectedOutletId());
   }, []);
+
+  // Auto-selection du seul outlet disponible si aucun n'est encore choisi.
+  useEffect(() => {
+    if (outletId === null && outlets && outlets.length === 1) {
+      setSelectedOutletId(outlets[0].id);
+      setOutletId(outlets[0].id);
+    }
+  }, [outletId, outlets]);
+
+  function chooseOutlet(id: number) {
+    setSelectedOutletId(id);
+    setOutletId(id);
+  }
+
+  async function handleOpenSession(event: React.FormEvent) {
+    event.preventDefault();
+    if (!outletId) return;
+
+    await openCashSession(outletId, Number(openingAmount));
+    setOpeningAmount("");
+    triggerSyncNow();
+  }
+
+  async function handleCloseSession(event: React.FormEvent) {
+    event.preventDefault();
+    if (!openSession) return;
+
+    await closeCashSession(openSession, Number(closingAmount));
+    setClosingAmount("");
+    setShowCloseForm(false);
+    triggerSyncNow();
+  }
 
   function addToCart(product: CachedProduct) {
     setCart((current) => {
@@ -50,22 +99,105 @@ export default function CaissePage() {
   const total = computeCartTotal(cart);
 
   async function handleValidate() {
-    if (submitting || cart.length === 0) return;
+    if (submitting || cart.length === 0 || !outletId || !openSession) return;
 
     setSubmitting(true);
 
     try {
-      await submitPendingSale(cart, orderMode);
+      await submitPendingSale(cart, orderMode, outletId, openSession.local_id);
       setCart([]);
       setConfirmation("Vente enregistree localement, en attente de synchronisation.");
+      triggerSyncNow();
     } finally {
       setSubmitting(false);
     }
   }
 
+  if (outletId === null) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6">
+        <h1 className="text-xl font-semibold text-zinc-900">Choisir le point de vente</h1>
+        <ul className="flex w-full max-w-sm flex-col gap-2">
+          {(outlets ?? []).map((outlet) => (
+            <li key={outlet.id}>
+              <button
+                onClick={() => chooseOutlet(outlet.id)}
+                className="w-full rounded border border-zinc-300 px-4 py-3 text-left hover:bg-zinc-50"
+              >
+                {outlet.name}
+              </button>
+            </li>
+          ))}
+          {outlets?.length === 0 && (
+            <li className="text-sm text-zinc-400">Aucun point de vente en cache (connexion requise la 1ere fois).</li>
+          )}
+        </ul>
+      </div>
+    );
+  }
+
+  if (!openSession) {
+    return (
+      <div className="flex flex-1 items-center justify-center bg-zinc-50 px-4">
+        <form
+          onSubmit={handleOpenSession}
+          className="flex w-full max-w-sm flex-col gap-4 rounded-lg bg-white p-8 shadow"
+        >
+          <h1 className="text-xl font-semibold text-zinc-900">Ouvrir la caisse</h1>
+          <label className="flex flex-col gap-1 text-sm text-zinc-700">
+            Fond de caisse (FCFA)
+            <input
+              type="number"
+              min="0"
+              step="1"
+              className="rounded border border-zinc-300 px-3 py-2"
+              value={openingAmount}
+              onChange={(e) => setOpeningAmount(e.target.value)}
+              required
+            />
+          </label>
+          <button type="submit" className="rounded bg-zinc-900 py-2 text-white">
+            Ouvrir la caisse
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-1 flex-col gap-6 p-6">
-      <h1 className="text-xl font-semibold text-zinc-900">Caisse</h1>
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold text-zinc-900">Caisse</h1>
+        <div className="flex items-center gap-3 text-sm text-zinc-500">
+          <span>Session ouverte ({openSession.opening_amount} FCFA)</span>
+          <button onClick={() => setShowCloseForm(true)} className="text-red-600">
+            Fermer la caisse
+          </button>
+        </div>
+      </div>
+
+      {showCloseForm && (
+        <form onSubmit={handleCloseSession} className="flex items-end gap-3 rounded border border-zinc-200 p-4">
+          <label className="flex flex-col gap-1 text-sm text-zinc-700">
+            Montant de fermeture (FCFA)
+            <input
+              type="number"
+              min="0"
+              step="1"
+              className="rounded border border-zinc-300 px-3 py-2"
+              value={closingAmount}
+              onChange={(e) => setClosingAmount(e.target.value)}
+              required
+            />
+          </label>
+          <button type="submit" className="rounded bg-zinc-900 px-4 py-2 text-white">
+            Confirmer
+          </button>
+          <button type="button" onClick={() => setShowCloseForm(false)} className="px-4 py-2 text-sm text-zinc-500">
+            Annuler
+          </button>
+        </form>
+      )}
 
       <div className="grid flex-1 grid-cols-1 gap-6 md:grid-cols-2">
         <section>

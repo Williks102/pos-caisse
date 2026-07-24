@@ -37,7 +37,7 @@ describe("submitPendingSale", () => {
   ];
 
   test("generates a distinct event_id and local_id in UUID format", async () => {
-    const sale = await submitPendingSale(items, "a_emporter");
+    const sale = await submitPendingSale(items, "a_emporter", 1, "cash-session-local-id");
 
     expect(sale.event_id).toMatch(UUID_RE);
     expect(sale.local_id).toMatch(UUID_RE);
@@ -45,15 +45,15 @@ describe("submitPendingSale", () => {
   });
 
   test("never reuses the same event_id/local_id across two successive sales", async () => {
-    const first = await submitPendingSale(items, "a_emporter");
-    const second = await submitPendingSale(items, "a_emporter");
+    const first = await submitPendingSale(items, "a_emporter", 1, "cash-session-local-id");
+    const second = await submitPendingSale(items, "a_emporter", 1, "cash-session-local-id");
 
     expect(first.event_id).not.toBe(second.event_id);
     expect(first.local_id).not.toBe(second.local_id);
   });
 
   test("persists the sale with status pending, never synced", async () => {
-    const sale = await submitPendingSale(items, "sur_place");
+    const sale = await submitPendingSale(items, "sur_place", 1, "cash-session-local-id");
 
     expect(sale.status).toBe("pending");
 
@@ -61,10 +61,18 @@ describe("submitPendingSale", () => {
     expect(stored?.status).toBe("pending");
   });
 
+  test("carries outlet_id, cash_session_id and defaults payment method to cash", async () => {
+    const sale = await submitPendingSale(items, "sur_place", 7, "session-abc");
+
+    expect(sale.outlet_id).toBe(7);
+    expect(sale.cash_session_id).toBe("session-abc");
+    expect(sale.payments).toEqual([{ method: "cash", amount: 1500 }]);
+  });
+
   test("two overlapping calls each persist their own row without clobbering the other", async () => {
     const [first, second] = await Promise.all([
-      submitPendingSale(items, "sur_place"),
-      submitPendingSale(items, "a_emporter"),
+      submitPendingSale(items, "sur_place", 1, "cash-session-local-id"),
+      submitPendingSale(items, "a_emporter", 1, "cash-session-local-id"),
     ]);
 
     expect(first.local_id).not.toBe(second.local_id);
