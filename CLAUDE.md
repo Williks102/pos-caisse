@@ -24,4 +24,14 @@ PWA Next.js dédiée à l'écran de caisse offline-first. Consomme l'API du back
 
 ## Stack
 
-Next.js 14 (PWA), Dexie.js (IndexedDB), impression ESC/POS via WebUSB/WebSerial, cible device : tablette Android.
+Next.js 16 (le scaffold initial a tiré la version courante, pas 14 comme prévu au départ — même écart que pos-backend avec Laravel), Dexie.js (IndexedDB), impression ESC/POS via WebUSB/WebSerial, cible device : tablette Android.
+
+## Notes d'implémentation (pièges déjà rencontrés, ne pas les redécouvrir)
+
+- **Port 8000 déjà occupé sur cette machine de dev** par un autre projet Laravel sans rapport (`TMS-project/tms-backend`) qui tourne en permanence. `NEXT_PUBLIC_API_URL` (`.env.local`) pointe sur `http://localhost:8123/api` — c'est le port utilisé par convention dans ce projet pour `php artisan serve` côté pos-backend, ne pas revenir à 8000.
+- **Ne jamais lancer deux `npm install` en parallèle dans ce dossier.** Deux installs concurrents sur le même `package.json`/`package-lock.json`/`node_modules` se marchent dessus silencieusement (l'un peut écraser le résultat de l'autre sans erreur visible) — installer les dépendances une par une, séquentiellement.
+- **Vitest sur cette machine Windows** : le pool par défaut (`forks`) time-out au démarrage du worker ("Failed to start forks worker"). Fix déjà en place dans `vitest.config.ts` (`pool: "threads"`) — ne pas le retirer. `fake-indexeddb/auto` est requis dans `vitest.setup.ts` pour que Dexie fonctionne sous jsdom.
+- **Turbopack (`next dev`) compile les routes à la demande.** La toute première navigation vers une route donnée après un démarrage à froid du serveur peut prendre 20-45s (surtout `/caisse`, qui importe Dexie/dexie-react-hooks) — un test qui timeout à 10-15s sur une première visite n'est pas forcément un bug, réessayer avec un délai plus généreux avant de creuser plus loin.
+- **`npm run dev` ne transmet pas le signal d'arrêt au process `next-server` enfant** (connu, voir doc Next.js) — arrêter la commande wrapper ne suffit pas, il faut tuer le PID réel (visible dans l'erreur "Another next dev server is already running" si on relance sans avoir nettoyé, ou via `Get-NetTCPConnection -LocalPort 3000`).
+- **Authentification** : token Sanctum stocké en `localStorage` (`lib/auth.ts`) — app kiosque dédiée à un seul device, pas de souci CSRF/session partagée à gérer ici.
+- **Vérifié en navigateur réel (Playwright, pas juste Vitest)** : cycle complet login → catalogue chargé depuis l'API et mis en cache Dexie → panier → validation → vente visible en "pending" → catalogue toujours utilisable quand l'API backend est injoignable (requêtes bloquées, catalogue déjà en cache reste affiché). Pas de service worker/app shell offline dans ce cycle (différé) : seule la persistance des *données* via IndexedDB est couverte, pas le chargement offline de la page elle-même.

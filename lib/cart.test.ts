@@ -1,0 +1,75 @@
+import { describe, expect, test, beforeEach } from "vitest";
+import { computeCartTotal, submitPendingSale } from "./cart";
+import { db, type LocalSaleItem } from "./db";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+beforeEach(async () => {
+  await db.sales.clear();
+});
+
+describe("computeCartTotal", () => {
+  test("sums qty * unit_price across multiple lines", () => {
+    const items: LocalSaleItem[] = [
+      { product_id: 1, qty: 2, unit_price: 1500, line_total: 3000 },
+      { product_id: 2, qty: 1, unit_price: 500, line_total: 500 },
+    ];
+
+    expect(computeCartTotal(items)).toBe(3500);
+  });
+
+  test("returns 0 for an empty cart", () => {
+    expect(computeCartTotal([])).toBe(0);
+  });
+
+  test("always returns an integer (FCFA, no decimals)", () => {
+    const items: LocalSaleItem[] = [
+      { product_id: 1, qty: 3, unit_price: 1000, line_total: 3000 },
+    ];
+
+    expect(Number.isInteger(computeCartTotal(items))).toBe(true);
+  });
+});
+
+describe("submitPendingSale", () => {
+  const items: LocalSaleItem[] = [
+    { product_id: 1, qty: 1, unit_price: 1500, line_total: 1500 },
+  ];
+
+  test("generates a distinct event_id and local_id in UUID format", async () => {
+    const sale = await submitPendingSale(items, "a_emporter");
+
+    expect(sale.event_id).toMatch(UUID_RE);
+    expect(sale.local_id).toMatch(UUID_RE);
+    expect(sale.event_id).not.toBe(sale.local_id);
+  });
+
+  test("never reuses the same event_id/local_id across two successive sales", async () => {
+    const first = await submitPendingSale(items, "a_emporter");
+    const second = await submitPendingSale(items, "a_emporter");
+
+    expect(first.event_id).not.toBe(second.event_id);
+    expect(first.local_id).not.toBe(second.local_id);
+  });
+
+  test("persists the sale with status pending, never synced", async () => {
+    const sale = await submitPendingSale(items, "sur_place");
+
+    expect(sale.status).toBe("pending");
+
+    const stored = await db.sales.get(sale.local_id);
+    expect(stored?.status).toBe("pending");
+  });
+
+  test("two overlapping calls each persist their own row without clobbering the other", async () => {
+    const [first, second] = await Promise.all([
+      submitPendingSale(items, "sur_place"),
+      submitPendingSale(items, "a_emporter"),
+    ]);
+
+    expect(first.local_id).not.toBe(second.local_id);
+
+    const count = await db.sales.count();
+    expect(count).toBe(2);
+  });
+});
