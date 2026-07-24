@@ -3,22 +3,30 @@
 import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, type CachedProduct, type LocalSaleItem, type OrderMode } from "@/lib/db";
-import { computeCartTotal, submitPendingSale } from "@/lib/cart";
+import { computeCartTotal, submitPendingSale, buildCartItem } from "@/lib/cart";
 import { syncProductsFromApi } from "@/lib/catalog";
 import { syncOutletsFromApi, getSelectedOutletId, setSelectedOutletId } from "@/lib/outlets";
 import { getOpenCashSession, openCashSession, closeCashSession } from "@/lib/cashSession";
 import { startSyncScheduler, triggerSyncNow } from "@/lib/syncScheduler";
 import { PendingSales } from "./pending-sales";
+import { ModifierModal } from "./modifier-modal";
+
+interface CartLine {
+  key: string;
+  item: LocalSaleItem;
+}
 
 export default function CaissePage() {
   const products = useLiveQuery(() => db.products.toArray(), []);
   const outlets = useLiveQuery(() => db.outlets.toArray(), []);
+  const modifierGroups = useLiveQuery(() => db.modifierGroups.toArray(), []);
   const [outletId, setOutletId] = useState<number | null>(null);
   const [openingAmount, setOpeningAmount] = useState("");
   const [closingAmount, setClosingAmount] = useState("");
   const [showCloseForm, setShowCloseForm] = useState(false);
+  const [configuringProduct, setConfiguringProduct] = useState<CachedProduct | null>(null);
 
-  const [cart, setCart] = useState<LocalSaleItem[]>([]);
+  const [cart, setCart] = useState<CartLine[]>([]);
   const [orderMode, setOrderMode] = useState<OrderMode>("sur_place");
   const [submitting, setSubmitting] = useState(false);
   const [confirmation, setConfirmation] = useState<string | null>(null);
@@ -68,35 +76,46 @@ export default function CaissePage() {
     triggerSyncNow();
   }
 
+  function productModifierGroups(productId: number) {
+    return (modifierGroups ?? []).filter((g) => g.product_id === productId);
+  }
+
   function addToCart(product: CachedProduct) {
+    const groups = productModifierGroups(product.id);
+
+    if (groups.length > 0) {
+      setConfiguringProduct(product);
+      return;
+    }
+
     setCart((current) => {
-      const existing = current.find((item) => item.product_id === product.id);
+      // Sans modificateurs, on regroupe simplement en incrementant la quantite.
+      const existing = current.find(
+        (line) => line.item.product_id === product.id && line.item.modifiers?.length === 0,
+      );
 
       if (existing) {
-        return current.map((item) =>
-          item.product_id === product.id
-            ? { ...item, qty: item.qty + 1, line_total: (item.qty + 1) * item.unit_price }
-            : item,
+        return current.map((line) =>
+          line.key === existing.key
+            ? { ...line, item: buildCartItem(product, line.item.qty + 1, []) }
+            : line,
         );
       }
 
-      return [
-        ...current,
-        {
-          product_id: product.id,
-          qty: 1,
-          unit_price: product.unit_price,
-          line_total: product.unit_price,
-        },
-      ];
+      return [...current, { key: crypto.randomUUID(), item: buildCartItem(product, 1, []) }];
     });
   }
 
-  function removeFromCart(productId: number) {
-    setCart((current) => current.filter((item) => item.product_id !== productId));
+  function confirmModifiers(item: LocalSaleItem) {
+    setCart((current) => [...current, { key: crypto.randomUUID(), item }]);
+    setConfiguringProduct(null);
   }
 
-  const total = computeCartTotal(cart);
+  function removeFromCart(key: string) {
+    setCart((current) => current.filter((line) => line.key !== key));
+  }
+
+  const total = computeCartTotal(cart.map((line) => line.item));
 
   async function handleValidate() {
     if (submitting || cart.length === 0 || !outletId || !openSession) return;
@@ -104,7 +123,12 @@ export default function CaissePage() {
     setSubmitting(true);
 
     try {
-      await submitPendingSale(cart, orderMode, outletId, openSession.local_id);
+      await submitPendingSale(
+        cart.map((line) => line.item),
+        orderMode,
+        outletId,
+        openSession.local_id,
+      );
       setCart([]);
       setConfirmation("Vente enregistree localement, en attente de synchronisation.");
       triggerSyncNow();
@@ -223,18 +247,22 @@ export default function CaissePage() {
         <section className="flex flex-col gap-4">
           <h2 className="text-sm font-medium text-zinc-500">Panier</h2>
           <ul className="flex flex-col gap-2">
-            {cart.map((item) => (
+            {cart.map(({ key, item }) => (
               <li
-                key={item.product_id}
+                key={key}
                 className="flex items-center justify-between rounded border border-zinc-200 px-4 py-2"
               >
                 <span>
                   {item.qty} x {item.unit_price} FCFA
+                  {item.modifiers && item.modifiers.length > 0 && (
+                    <span className="ml-2 text-xs text-zinc-500">
+                      ({item.modifiers.map((m) => m.name_snapshot).join(", ")})
+                    </span>
+                  )}
+                  {" = "}
+                  {item.line_total} FCFA
                 </span>
-                <button
-                  onClick={() => removeFromCart(item.product_id)}
-                  className="text-sm text-red-600"
-                >
+                <button onClick={() => removeFromCart(key)} className="text-sm text-red-600">
                   Retirer
                 </button>
               </li>
@@ -272,6 +300,15 @@ export default function CaissePage() {
       </div>
 
       <PendingSales />
+
+      {configuringProduct && (
+        <ModifierModal
+          product={configuringProduct}
+          groups={productModifierGroups(configuringProduct.id)}
+          onConfirm={confirmModifiers}
+          onCancel={() => setConfiguringProduct(null)}
+        />
+      )}
     </div>
   );
 }

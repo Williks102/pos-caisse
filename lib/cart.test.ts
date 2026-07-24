@@ -1,6 +1,6 @@
 import { describe, expect, test, beforeEach } from "vitest";
-import { computeCartTotal, submitPendingSale } from "./cart";
-import { db, type LocalSaleItem } from "./db";
+import { computeCartTotal, submitPendingSale, buildCartItem } from "./cart";
+import { db, type LocalSaleItem, type CachedProduct } from "./db";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -9,7 +9,7 @@ beforeEach(async () => {
 });
 
 describe("computeCartTotal", () => {
-  test("sums qty * unit_price across multiple lines", () => {
+  test("sums line_total across multiple lines", () => {
     const items: LocalSaleItem[] = [
       { product_id: 1, qty: 2, unit_price: 1500, line_total: 3000 },
       { product_id: 2, qty: 1, unit_price: 500, line_total: 500 },
@@ -28,6 +28,59 @@ describe("computeCartTotal", () => {
     ];
 
     expect(Number.isInteger(computeCartTotal(items))).toBe(true);
+  });
+
+  test("uses line_total (which may include modifier deltas), not qty * unit_price", () => {
+    const items: LocalSaleItem[] = [
+      {
+        product_id: 1,
+        qty: 2,
+        unit_price: 1500,
+        line_total: 4000, // (1500 + 500 de modificateur) * 2
+        modifiers: [{ modifier_id: 1, name_snapshot: "Extra fromage", price_delta_snapshot: 500 }],
+      },
+    ];
+
+    expect(computeCartTotal(items)).toBe(4000);
+  });
+});
+
+describe("buildCartItem", () => {
+  const product: CachedProduct = {
+    id: 1, sku: "RIZ", name: "Riz sauce", unit_price: 1500, vat_rate: "18.00", stock_tracked: true,
+  };
+
+  test("with no modifiers, line_total is qty * unit_price", () => {
+    const item = buildCartItem(product, 2, []);
+
+    expect(item.unit_price).toBe(1500);
+    expect(item.line_total).toBe(3000);
+    expect(item.modifiers).toEqual([]);
+  });
+
+  test("adds the sum of modifier price_delta into line_total, once per unit", () => {
+    const item = buildCartItem(product, 2, [
+      { id: 10, name: "Extra fromage", price_delta: 500 },
+      { id: 11, name: "Sans oignon", price_delta: 0 },
+    ]);
+
+    // unit_price reste le prix catalogue ; line_total integre les deltas * qty.
+    expect(item.unit_price).toBe(1500);
+    expect(item.line_total).toBe((1500 + 500 + 0) * 2);
+  });
+
+  test("snapshots modifier name and price_delta at the moment of adding to cart", () => {
+    const item = buildCartItem(product, 1, [{ id: 10, name: "Extra fromage", price_delta: 500 }]);
+
+    expect(item.modifiers).toEqual([
+      { modifier_id: 10, name_snapshot: "Extra fromage", price_delta_snapshot: 500 },
+    ]);
+  });
+
+  test("line_total is always an integer (FCFA)", () => {
+    const item = buildCartItem(product, 3, [{ id: 10, name: "Extra fromage", price_delta: 500 }]);
+
+    expect(Number.isInteger(item.line_total)).toBe(true);
   });
 });
 

@@ -1,7 +1,43 @@
-import { db, type LocalSale, type LocalSaleItem, type OrderMode, type PaymentMethod } from "./db";
+import {
+  db,
+  type CachedProduct,
+  type LocalSale,
+  type LocalSaleItem,
+  type LocalSaleItemModifier,
+  type OrderMode,
+  type PaymentMethod,
+} from "./db";
 
 export function computeCartTotal(items: LocalSaleItem[]): number {
-  return items.reduce((total, item) => total + item.qty * item.unit_price, 0);
+  return items.reduce((total, item) => total + item.line_total, 0);
+}
+
+interface SelectableModifier {
+  id: number;
+  name: string;
+  price_delta: number;
+}
+
+export function buildCartItem(
+  product: CachedProduct,
+  qty: number,
+  selectedModifiers: SelectableModifier[],
+): LocalSaleItem {
+  const modifiers: LocalSaleItemModifier[] = selectedModifiers.map((m) => ({
+    modifier_id: m.id,
+    name_snapshot: m.name,
+    price_delta_snapshot: m.price_delta,
+  }));
+
+  const modifiersDelta = modifiers.reduce((sum, m) => sum + m.price_delta_snapshot, 0);
+
+  return {
+    product_id: product.id,
+    qty,
+    unit_price: product.unit_price,
+    line_total: (product.unit_price + modifiersDelta) * qty,
+    modifiers,
+  };
 }
 
 export async function submitPendingSale(
